@@ -1,0 +1,98 @@
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./db/data.csv:/docker-entrypoint-initdb.d/data.csv:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  airflow:
+    image: apache/airflow:2.10.2-python3.12
+    restart: unless-stopped
+    user: "${AIRFLOW_UID:-50000}:0"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY}
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY}
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PROJECT_ROOT: /opt/project
+      SHARED_MODELS_DIR: /opt/airflow/models
+      MODEL_PATH: ${MODEL_PATH:-/opt/airflow/models/model.joblib}
+      MAX_ALLOWED_MAE: ${MAX_ALLOWED_MAE:-5.0}
+      MIN_ROWS_THRESHOLD: ${MIN_ROWS_THRESHOLD:-1000}
+      _PIP_ADDITIONAL_REQUIREMENTS: "scikit-learn joblib numpy pandas psycopg2-binary"
+    ports:
+      - "${AIRFLOW_PORT:-8080}:8080"
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./training:/opt/project/training
+      - ./db:/opt/project/db:ro
+      - models_data:/opt/airflow/models
+    depends_on:
+      db:
+        condition: service_healthy
+    command: >
+      bash -c "airflow db migrate &&
+      airflow users create --username admin --password admin --firstname Admin --lastname User --role Admin --email admin@example.com || true &&
+      airflow scheduler &
+      exec airflow webserver"
+
+  api:
+    image: whykhan/kaspi-reviews-service:v1.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      MODEL_PATH: ${MODEL_PATH:-/models/model.joblib}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - models_data:/models
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    image: whykhan/kaspi-reviews-service:v1.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command:
+      [
+        "streamlit", "run", "web.py",
+        "--server.address", "0.0.0.0",
+        "--server.port", "8501",
+        "--server.enableCORS", "false",
+        "--server.enableXsrfProtection", "false"
+      ]
+    environment:
+      API_URL: http://api:8000
+    ports:
+      - "${WEB_PORT:-8501}:8501"
+    depends_on:
+      - api
+
+volumes:
+  pg_data:
+  models_data:
