@@ -8,11 +8,13 @@ import pandas as pd
 import psycopg2
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, root_mean_squared_error
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OrdinalEncoder
+from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler
 
-FEATURES = [
+ALL_FEATURES = [
     "category_slug",
     "brand",
     "min_price",
@@ -59,36 +61,45 @@ def load_data() -> pd.DataFrame:
         ORDER BY snapshot_date ASC
     """
     with get_conn() as conn:
-        df = pd.read_sql_query(query, conn)
-    return df
+        return pd.read_sql_query(query, conn)
 
 
-def train(output_path: str | None = None, metrics_path: str | None = None) -> dict:
-    df = load_data()
-    if len(df) < 100:
-        raise ValueError(f"Not enough rows to train: {len(df)}")
-
+def evaluate_models(df: pd.DataFrame, features: list[str]) -> dict:
     split_idx = int(len(df) * 0.8)
-    train_df = df.iloc[:split_idx]
-    test_df = df.iloc[split_idx:]
+    train_df, test_df = df.iloc[:split_idx], df.iloc[split_idx:]
+    X_train, y_train = train_df[features], train_df[TARGET]
+    X_test, y_test = test_df[features], test_df[TARGET]
 
-    X_train, y_train = train_df[FEATURES], train_df[TARGET]
-    X_test, y_test = test_df[FEATURES], test_df[TARGET]
+    cat_cols = [c for c in CAT_FEATURES if c in features]
+    num_cols = [c for c in NUM_FEATURES if c in features]
 
-    preprocessor = ColumnTransformer(
+    ridge_prep = ColumnTransformer(
+        transformers=[
+            ("cat", OneHotEncoder(handle_unknown="ignore"), cat_cols),
+            (
+                "num",
+                Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", StandardScaler())]),
+                num_cols,
+            ),
+        ]
+    )
+    ridge_pipe = Pipeline([("prep", ridge_prep), ("model", Ridge(alpha=1.0))])
+    ridge_pipe.fit(X_train, y_train)
+    ridge_preds = np.clip(ridge_pipe.predict(X_test), 0, None)
+
+    hgb_prep = ColumnTransformer(
         transformers=[
             (
                 "cat",
                 OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=-1),
-                CAT_FEATURES,
+                cat_cols,
             ),
-            ("num", "passthrough", NUM_FEATURES),
+            ("num", "passthrough", num_cols),
         ]
     )
-
-    pipeline = Pipeline(
-        steps=[
-            ("prep", preprocessor),
+    hgb_pipe = Pipeline(
+        [
+            ("prep", hgb_prep),
             (
                 "model",
                 HistGradientBoostingRegressor(
@@ -100,23 +111,46 @@ def train(output_path: str | None = None, metrics_path: str | None = None) -> di
             ),
         ]
     )
+    hgb_pipe.fit(X_train, y_train)
+    hgb_preds = np.clip(hgb_pipe.predict(X_test), 0, None)
 
-    pipeline.fit(X_train, y_train)
-    preds = np.clip(pipeline.predict(X_test), 0, None)
+    return {
+        "ridge": {
+            "mae": round(float(mean_absolute_error(y_test, ridge_preds)), 4),
+            "rmse": round(float(root_mean_squared_error(y_test, ridge_preds)), 4),
+        },
+        "hist_gb": {
+            "mae": round(float(mean_absolute_error(y_test, hgb_preds)), 4),
+            "rmse": round(float(root_mean_squared_error(y_test, hgb_preds)), 4),
+            "pipeline": hgb_pipe,
+            "rows_total": int(len(df)),
+            "rows_train": int(len(train_df)),
+            "rows_test": int(len(test_df)),
+        },
+    }
 
-    mae = float(mean_absolute_error(y_test, preds))
-    rmse = float(root_mean_squared_error(y_test, preds))
+
+def train(output_path: str | None = None, metrics_path: str | None = None) -> dict:
+    df = load_data()
+    if len(df) < 100:
+        raise ValueError(f"Not enough rows to train: {len(df)}")
+
+    res = evaluate_models(df, ALL_FEATURES)
+    print(f"Baseline Ridge -> MAE={res['ridge']['mae']}, RMSE={res['ridge']['rmse']}")
+    print(f"HistGradientBoosting -> MAE={res['hist_gb']['mae']}, RMSE={res['hist_gb']['rmse']}")
 
     out_file = Path(output_path or os.getenv("MODEL_OUTPUT_PATH", "models/model.joblib"))
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(pipeline, out_file)
+    joblib.dump(res["hist_gb"]["pipeline"], out_file)
 
     metrics = {
-        "rows_total": int(len(df)),
-        "rows_train": int(len(train_df)),
-        "rows_test": int(len(test_df)),
-        "mae": round(mae, 4),
-        "rmse": round(rmse, 4),
+        "rows_total": res["hist_gb"]["rows_total"],
+        "rows_train": res["hist_gb"]["rows_train"],
+        "rows_test": res["hist_gb"]["rows_test"],
+        "mae": res["hist_gb"]["mae"],
+        "rmse": res["hist_gb"]["rmse"],
+        "ridge_mae": res["ridge"]["mae"],
+        "ridge_rmse": res["ridge"]["rmse"],
         "model_path": str(out_file),
     }
 
@@ -125,7 +159,6 @@ def train(output_path: str | None = None, metrics_path: str | None = None) -> di
         m_file.parent.mkdir(parents=True, exist_ok=True)
         m_file.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
 
-    print(f"Training completed | MAE={metrics['mae']} | RMSE={metrics['rmse']} | saved={out_file}")
     return metrics
 
 
