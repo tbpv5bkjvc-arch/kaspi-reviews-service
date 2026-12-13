@@ -135,22 +135,33 @@ def train(output_path: str | None = None, metrics_path: str | None = None) -> di
     if len(df) < 100:
         raise ValueError(f"Not enough rows to train: {len(df)}")
 
-    res = evaluate_models(df, ALL_FEATURES)
-    print(f"Baseline Ridge -> MAE={res['ridge']['mae']}, RMSE={res['ridge']['rmse']}")
-    print(f"HistGradientBoosting -> MAE={res['hist_gb']['mae']}, RMSE={res['hist_gb']['rmse']}")
+    res_all = evaluate_models(df, ALL_FEATURES)
+    features_no_ratio = [f for f in ALL_FEATURES if f != "price_ratio_to_cat"]
+    res_no_ratio = evaluate_models(df, features_no_ratio)
+
+    print(f"Baseline Ridge -> MAE={res_all['ridge']['mae']}, RMSE={res_all['ridge']['rmse']}")
+    print(
+        f"HistGB (all features) -> MAE={res_all['hist_gb']['mae']}, RMSE={res_all['hist_gb']['rmse']}"
+    )
+    print(
+        f"HistGB (without price_ratio_to_cat) -> "
+        f"MAE={res_no_ratio['hist_gb']['mae']}, RMSE={res_no_ratio['hist_gb']['rmse']}"
+    )
 
     out_file = Path(output_path or os.getenv("MODEL_OUTPUT_PATH", "models/model.joblib"))
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(res["hist_gb"]["pipeline"], out_file)
+    joblib.dump(res_all["hist_gb"]["pipeline"], out_file)
 
     metrics = {
-        "rows_total": res["hist_gb"]["rows_total"],
-        "rows_train": res["hist_gb"]["rows_train"],
-        "rows_test": res["hist_gb"]["rows_test"],
-        "mae": res["hist_gb"]["mae"],
-        "rmse": res["hist_gb"]["rmse"],
-        "ridge_mae": res["ridge"]["mae"],
-        "ridge_rmse": res["ridge"]["rmse"],
+        "rows_total": res_all["hist_gb"]["rows_total"],
+        "rows_train": res_all["hist_gb"]["rows_train"],
+        "rows_test": res_all["hist_gb"]["rows_test"],
+        "mae": res_all["hist_gb"]["mae"],
+        "rmse": res_all["hist_gb"]["rmse"],
+        "mae_without_price_ratio_to_cat": res_no_ratio["hist_gb"]["mae"],
+        "rmse_without_price_ratio_to_cat": res_no_ratio["hist_gb"]["rmse"],
+        "ridge_mae": res_all["ridge"]["mae"],
+        "ridge_rmse": res_all["ridge"]["rmse"],
         "model_path": str(out_file),
     }
 
