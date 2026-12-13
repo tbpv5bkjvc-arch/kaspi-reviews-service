@@ -9,6 +9,7 @@ import psycopg2
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import (
     AdaBoostRegressor,
+    GradientBoostingRegressor,
     HistGradientBoostingRegressor,
     RandomForestRegressor,
 )
@@ -132,6 +133,20 @@ def evaluate_models(df: pd.DataFrame, features: list[str]) -> dict:
                 ),
             ]
         ),
+        "gradient_boosting": Pipeline(
+            [
+                ("prep", _build_preprocessor(features, use_onehot=False)),
+                (
+                    "model",
+                    GradientBoostingRegressor(
+                        n_estimators=150,
+                        learning_rate=0.05,
+                        max_depth=5,
+                        random_state=42,
+                    ),
+                ),
+            ]
+        ),
         "hist_gb": Pipeline(
             [
                 ("prep", _build_preprocessor(features, use_onehot=False)),
@@ -147,27 +162,6 @@ def evaluate_models(df: pd.DataFrame, features: list[str]) -> dict:
             ]
         ),
     }
-
-    try:
-        from catboost import CatBoostRegressor  # type: ignore
-
-        candidates["catboost"] = Pipeline(
-            [
-                ("prep", _build_preprocessor(features, use_onehot=False)),
-                (
-                    "model",
-                    CatBoostRegressor(
-                        iterations=300,
-                        learning_rate=0.05,
-                        depth=6,
-                        verbose=0,
-                        random_seed=42,
-                    ),
-                ),
-            ]
-        )
-    except ImportError:
-        pass
 
     results = {}
     for name, pipe in candidates.items():
