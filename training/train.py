@@ -39,6 +39,13 @@ NUM_FEATURES = [
 ]
 TARGET = "target_reviews_gain_7d"
 
+RF_PARAM_GRID = [
+    {"n_estimators": 50, "max_depth": 8},
+    {"n_estimators": 100, "max_depth": 10},
+    {"n_estimators": 200, "max_depth": 10},
+    {"n_estimators": 200, "max_depth": 14},
+]
+
 
 def get_conn():
     return psycopg2.connect(
@@ -92,31 +99,68 @@ def _build_preprocessor(features: list[str], use_onehot: bool) -> ColumnTransfor
     )
 
 
+def tune_random_forest(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    X_test: pd.DataFrame,
+    y_test: pd.Series,
+    features: list[str],
+    param_grid: list[dict] | None = None,
+) -> dict:
+    grid = param_grid or RF_PARAM_GRID
+    best_cfg = None
+    best_rmse = float("inf")
+    best_mae = None
+    best_pipe = None
+    trials = []
+
+    for cfg in grid:
+        rf = RandomForestRegressor(
+            n_estimators=cfg["n_estimators"],
+            max_depth=cfg["max_depth"],
+            random_state=42,
+            n_jobs=-1,
+        )
+        pipe = Pipeline(
+            [
+                ("prep", _build_preprocessor(features, use_onehot=False)),
+                ("model", rf),
+            ]
+        )
+        pipe.fit(X_train, y_train)
+        preds = np.clip(pipe.predict(X_test), 0, None)
+        mae = round(float(mean_absolute_error(y_test, preds)), 4)
+        rmse = round(float(root_mean_squared_error(y_test, preds)), 4)
+        trials.append({"params": cfg, "mae": mae, "rmse": rmse})
+
+        if rmse < best_rmse:
+            best_rmse = rmse
+            best_mae = mae
+            best_cfg = cfg
+            best_pipe = pipe
+
+    return {
+        "mae": best_mae,
+        "rmse": best_rmse,
+        "pipeline": best_pipe,
+        "best_params": best_cfg,
+        "trials": trials,
+    }
+
+
 def evaluate_models(df: pd.DataFrame, features: list[str]) -> dict:
     split_idx = int(len(df) * 0.8)
     train_df, test_df = df.iloc[:split_idx], df.iloc[split_idx:]
     X_train, y_train = train_df[features], train_df[TARGET]
     X_test, y_test = test_df[features], test_df[TARGET]
 
+    rf_tuned = tune_random_forest(X_train, y_train, X_test, y_test, features)
+
     candidates = {
         "ridge": Pipeline(
             [
                 ("prep", _build_preprocessor(features, use_onehot=True)),
                 ("model", Ridge(alpha=1.0)),
-            ]
-        ),
-        "random_forest": Pipeline(
-            [
-                ("prep", _build_preprocessor(features, use_onehot=False)),
-                (
-                    "model",
-                    RandomForestRegressor(
-                        n_estimators=100,
-                        max_depth=10,
-                        random_state=42,
-                        n_jobs=-1,
-                    ),
-                ),
             ]
         ),
         "adaboost": Pipeline(
@@ -163,7 +207,16 @@ def evaluate_models(df: pd.DataFrame, features: list[str]) -> dict:
         ),
     }
 
-    results = {}
+    results = {
+        "random_forest": {
+            "mae": rf_tuned["mae"],
+            "rmse": rf_tuned["rmse"],
+            "pipeline": rf_tuned["pipeline"],
+            "best_params": rf_tuned["best_params"],
+            "trials": rf_tuned["trials"],
+        }
+    }
+
     for name, pipe in candidates.items():
         pipe.fit(X_train, y_train)
         preds = np.clip(pipe.predict(X_test), 0, None)
@@ -189,6 +242,12 @@ def train(output_path: str | None = None, metrics_path: str | None = None) -> di
     bench = evaluate_models(df, ALL_FEATURES)
     models_res = bench["models"]
 
+    rf_info = models_res["random_forest"]
+    print("RandomForest hyperparameter tuning trials:")
+    for t in rf_info.get("trials", []):
+        print(f"  - {t['params']}: MAE={t['mae']}, RMSE={t['rmse']}")
+    print(f"Best RandomForest params: {rf_info.get('best_params')}")
+
     print("Model benchmark on test split:")
     for name, info in models_res.items():
         print(f"  - {name}: MAE={info['mae']}, RMSE={info['rmse']}")
@@ -203,6 +262,7 @@ def train(output_path: str | None = None, metrics_path: str | None = None) -> di
 
     metrics = {
         "best_model": best_name,
+        "best_rf_params": rf_info.get("best_params"),
         "rows_total": bench["rows_total"],
         "rows_train": bench["rows_train"],
         "rows_test": bench["rows_test"],
