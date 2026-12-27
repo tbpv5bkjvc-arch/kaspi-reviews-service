@@ -16,3 +16,7 @@ db (postgres:17, volume pg_data) -> airflow (DAG train_model: check_data >> trai
 1. cp .env.example .env и задать пароли/ключи Airflow.
 2. docker compose --env-file .env up -d
 3. Проверить http://<PUBLIC_IP>:8000/docs, /health и /predict.
+
+## Актуальные метрики и воспроизводимость
+- Модель: `RandomForestRegressor` (`n_estimators=200`, `max_depth=14`), метрики на тесте: `MAE=0.7046`, `RMSE=4.6746`.
+- При разработке использовался ИИ-ассистент для генерации черновиков кода, проверок и оформления документации; все расчёты и тесты проверены локально (`pytest -q`).
